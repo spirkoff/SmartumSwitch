@@ -9,7 +9,7 @@ CRCCheck On
 SetDatablockOptimize On
 
 !define PRODUCT_NAME "SmartumSwitch"
-!define PRODUCT_VERSION "0.2.1"
+!define PRODUCT_VERSION "0.4.1"
 !define PRODUCT_PUBLISHER "smARTum"
 !define PRODUCT_WEB "https://github.com/spirkoff/SmartumSwitch"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -20,14 +20,14 @@ SetDatablockOptimize On
 !define SRC_ICO "/workspace/smartumswitch/windows/installer/SmartumSwitch.ico"
 
 Name "${PRODUCT_NAME}"
-OutFile "/workspace/smartumswitch/release/SmartumSwitch-win-x64-0.2.1-setup.exe"
+OutFile "/workspace/smartumswitch/release/SmartumSwitch-win-x64-0.4.1-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\SmartumSwitch"
 RequestExecutionLevel user
 ShowInstDetails hide
 ShowUnInstDetails hide
 BrandingText "smARTum — бесплатно, без рекламы и без дополнительного ПО"
 
-VIProductVersion "0.2.1.0"
+VIProductVersion "0.4.1.0"
 VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}.0"

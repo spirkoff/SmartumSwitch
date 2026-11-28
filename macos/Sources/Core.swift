@@ -149,6 +149,32 @@ final class Judge {
     private static let short1Ru: Set<String> = ["и", "а", "в", "к", "с", "у", "о", "я"]
     private static let commonEn1: Set<String> = ["a", "i"]
     var exceptions = Set<String>()   // lower-case
+    /// Names the user always writes the same way (words.txt, lower-case). Typed right: never touched;
+    /// typed in the wrong layout (УфынЛшесрут): fixed to the name.
+    var userWords = Set<String>()
+    /// Built-in smARTum names (the same rule as userWords).
+    static let builtinBrands: Set<String> = ["craftreports", "easykitchen"]
+    private func isBrand(_ w: String) -> Bool {
+        w.count >= 2 && (Judge.builtinBrands.contains(w.lowercased()) || userWords.contains(w.lowercased()))
+    }
+
+    /// "EasyKitchen" → ["Easy", "Kitchen"]; nil when the word has no inner capital (not CamelCase).
+    private static func camelParts(_ w: String) -> [String]? {
+        let a = Array(w)
+        guard a.count >= 5, a.allSatisfy(Text.isLetter) else { return nil }
+        var parts: [String] = [], cur = ""
+        for (i, ch) in a.enumerated() {
+            if i > 0, ch.isUppercase, a[i - 1].isLowercase { parts.append(cur); cur = "" }
+            cur.append(ch)
+        }
+        parts.append(cur)
+        return parts.count >= 2 && parts.allSatisfy({ $0.count >= 2 }) ? parts : nil
+    }
+    /// Every capital-started part of a CamelCase word is a dictionary word of that layout.
+    private func camelValid(_ w: String, _ lay: String) -> Bool {
+        guard let p = Judge.camelParts(w) else { return false }
+        return p.allSatisfy { valid(lay, $0) }
+    }
 
     init() {
         for (lay, v) in Res.json("bigrams.json") {
@@ -181,7 +207,8 @@ final class Judge {
         return (sum / Double(a.count - 1), mn)
     }
 
-    func shouldFix(_ shown: String, _ other: String, _ L: String, _ O: String) -> (fix: Bool, why: String) {
+    /// `prev` — layout ("ru"/"en") of the word typed just before this one in the same place, nil when unknown (0.1.7).
+    func shouldFix(_ shown: String, _ other: String, _ L: String, _ O: String, prev: String? = nil) -> (fix: Bool, why: String) {
         let sChars = Array(shown), oChars = Array(other)
         guard sChars.count == oChars.count else { return (false, "len") }
         let d = Text.core(shown), o = Text.core(other)
@@ -189,6 +216,8 @@ final class Judge {
             || exceptions.contains(shown.lowercased()) || exceptions.contains(other.lowercased()) {
             return (false, "exception")
         }
+        if isBrand(d) { return (false, "brand") }
+        if isBrand(o) && o.allSatisfy(Text.isLetter) { return (true, "brand_other") }
         if o.isEmpty || !o.allSatisfy(Text.isLetter) { return (false, "punct") }
         let nd = d.filter(Text.isLetter).count, no = o.count
         if nd == 0 || no < nd { return (false, "short") }
@@ -203,7 +232,10 @@ final class Judge {
         if no == 1 {
             if O == "ru" && L == "en" && sChars.count == 1 && nd == 1 {
                 if Judge.short1Ru.contains(o.lowercased()) && !Judge.commonEn1.contains(d.lowercased()) {
-                    return (true, "short1")
+                    // 0.1.7: use the previous word. After a Russian word (or when unknown: as in 0.1.6) any of the eight;
+                    // after an English word only a lower-case «b» (и) or «d» (в): «plan c», «Type B» stay as typed.
+                    if prev != "en" { return (true, "short1") }
+                    if d == d.lowercased() && (d == "b" || d == "d") { return (true, "short1") }
                 }
             }
             return (false, "short")
@@ -231,6 +263,7 @@ final class Judge {
                 return (short["ru"]!.contains(o.lowercased()), "short2")
             }
             if valid("ru", o) { return (true, "dict") }
+            if camelValid(o, "ru") { return (true, "camel") }
             return (false, "unsure")
         }
 
@@ -252,6 +285,8 @@ final class Judge {
 
         if Double(no) < minLetters { return (false, "short") }
         if !d.isEmpty && valid(L, d) { return (false, "valid") }
+        if camelValid(d, L) { return (false, "camel_valid") }
+        if camelValid(o, O) { return (true, "camel") }
         if valid(O, o) { return (true, "dict") }
         if Double(no) >= bgMinLetters && !d.isEmpty && d.allSatisfy(Text.isLetter) {
             let sd = score(d, L), so = score(o, O)
@@ -389,6 +424,12 @@ func runExtraMacTests(_ j: Judge) -> (passed: Int, total: Int) {
         c("ghbdtn.", "en", false),
         c("djn.", "en", false),
         c("значит,что", "ru", false),
+        // 0.1.6: real Russian words typed in ru are never "fixed" to Latin (report 28.11: «меняться» → «vtyznmcz»)
+        c("меняться", "ru", false),
+        c("Меняться", "ru", false),
+        c("МЕНЯТЬСЯ", "ru", false),
+        c("меняется", "ru", false),
+        c("раскладка", "ru", false),
     ]
 
     var bad = 0
@@ -441,10 +482,68 @@ func runSelfTest(_ path: String) -> Int {
     let extra = runExtraMacTests(j)
     print("swift-macos-extra: \(extra.passed)/\(extra.total) passed")
     bad += (extra.total - extra.passed)
+    let w17 = runWordTests017()
+    print("swift-0.1.7-words: \(w17.passed)/\(w17.total) passed")
+    bad += (w17.total - w17.passed)
     let keys = "ghbdtn".map { (idx: Layout.enLower.firstIndex(of: $0)!, shift: false) }
     let r1 = Layout.render(keys, "ru", caps: false), r2 = Layout.convert("ghbdtn, rfr ltkf?").text
     print("render: \(r1) | convert: \(r2)")
     if r1 != "привет" || r2 != "приветб как дела," { bad += 1 }
     if Layout.macKeyCodes.count != Layout.enLower.count { print("mac_keycodes: wrong length"); bad += 1 }
     return bad
+}
+
+/// 0.1.7: names (CraftReports, EasyKitchen, words.txt), CamelCase, a lone letter by the previous word (same cases as Windows 0.4.1).
+func runWordTests017() -> (passed: Int, total: Int) {
+    var n = 0, bad = 0
+    func check(_ j: Judge, _ what: String, _ shown: String, _ L: String, _ fix: Bool, _ result: String? = nil, prev: String? = nil) {
+        n += 1
+        let other = Layout.retype(shown, from: L)
+        let r = j.shouldFix(shown, other, L, Layout.other(L), prev: prev)
+        if r.fix != fix || (fix && result != nil && other != result) {
+            bad += 1
+            print("  FAIL words: \(what): \(shown) (\(L)) prev=\(prev ?? "-") expected fix=\(fix) \(result ?? "") got \(r.fix) (\(r.why)) other=\(other)")
+        }
+    }
+    let j = Judge()
+    // Roman's example: «CraftReports b УфынЛшесрут»
+    check(j, "EasyKitchen typed in RU", "УфынЛшесрут", "ru", true, "EasyKitchen")
+    check(j, "CraftReports typed in RU", Layout.retype("CraftReports", from: "en"), "ru", true, "CraftReports")
+    check(j, "CraftReports typed right", "CraftReports", "en", false)
+    check(j, "EasyKitchen typed right", "EasyKitchen", "en", false)
+    check(j, "lower case brand", "craftreports", "en", false)
+    check(j, "lower case brand in RU", Layout.retype("craftreports", from: "en"), "ru", true, "craftreports")
+    // lone letter by the previous word
+    check(j, "b after English word", "b", "en", true, "и", prev: "en")
+    check(j, "b after Russian word", "b", "en", true, "и", prev: "ru")
+    check(j, "d after English word", "d", "en", true, "в", prev: "en")
+    for (lat, ru) in [("z", "я"), ("c", "с"), ("r", "к"), ("j", "о"), ("e", "у"), ("f", "а")] {
+        check(j, "\(lat) after Russian word", lat, "en", true, ru, prev: "ru")
+    }
+    check(j, "c after English word is kept", "c", "en", false, prev: "en")
+    check(j, "r after English word is kept", "r", "en", false, prev: "en")
+    check(j, "B after English word is kept", "B", "en", false, prev: "en")
+    check(j, "B after Russian word", "B", "en", true, "И", prev: "ru")
+    check(j, "b with unknown context (as in 0.1.6)", "b", "en", true, "и")
+    check(j, "English «a» is kept", "a", "en", false, prev: "en")
+    check(j, "English «I» is kept", "I", "en", false, prev: "ru")
+    check(j, "lone Russian letter is kept", "и", "ru", false, prev: "en")
+    // CamelCase typed in the wrong layout (case is kept)
+    check(j, "CamelCase RU→EN", Layout.retype("WordPress", from: "en"), "ru", true, "WordPress")
+    check(j, "CamelCase EN→RU", Layout.retype("ВебМастер", from: "ru"), "en", true, "ВебМастер")
+    check(j, "valid CamelCase is kept", "YouTube", "en", false)
+    check(j, "valid CamelCase RU is kept", "ВебМастер", "ru", false)
+    check(j, "all-caps is not CamelCase", "USB", "en", false)
+    // user words (words.txt)
+    let j2 = Judge()
+    j2.userWords = ["смартум", "qwertyfoo"]
+    check(j2, "user word typed right", "Смартум", "ru", false)
+    check(j2, "user word typed in EN", Layout.retype("Смартум", from: "ru"), "en", true, "Смартум")
+    check(j2, "user latin word typed in RU", Layout.retype("QwertyFoo", from: "en"), "ru", true, "QwertyFoo")
+    // exceptions still win
+    let j3 = Judge()
+    j3.exceptions = ["craftreports"]
+    check(j3, "exception keeps the word", "CraftReports", "en", false)
+    check(j3, "exception also blocks the fix", Layout.retype("CraftReports", from: "en"), "ru", false)
+    return (n - bad, n)
 }

@@ -1,0 +1,338 @@
+[
+ {
+  "shown": "dc`",
+  "layout": "en",
+  "fix": true,
+  "result": "всё"
+ },
+ {
+  "shown": "щк",
+  "layout": "ru",
+  "fix": true,
+  "result": "or"
+ },
+ {
+  "shown": "jr",
+  "layout": "en",
+  "fix": true,
+  "result": "ок"
+ },
+ {
+  "shown": "lf",
+  "layout": "en",
+  "fix": true,
+  "result": "да"
+ },
+ {
+  "shown": "ytn",
+  "layout": "en",
+  "fix": true,
+  "result": "нет"
+ },
+ {
+  "shown": "шы",
+  "layout": "ru",
+  "fix": true,
+  "result": "is"
+ },
+ {
+  "shown": "ещ",
+  "layout": "ru",
+  "fix": true,
+  "result": "to"
+ },
+ {
+  "shown": "`;",
+  "layout": "en",
+  "fix": true,
+  "result": "ёж"
+ },
+ {
+  "shown": "c]tk",
+  "layout": "en",
+  "fix": true,
+  "result": "съел"
+ },
+ {
+  "shown": "j,]`v",
+  "layout": "en",
+  "fix": true,
+  "result": "объём"
+ },
+ {
+  "shown": "to`",
+  "layout": "en",
+  "fix": true,
+  "result": "ещё"
+ },
+ {
+  "shown": "t`",
+  "layout": "en",
+  "fix": true,
+  "result": "её"
+ },
+ {
+  "shown": ";t",
+  "layout": "en",
+  "fix": true,
+  "result": "же"
+ },
+ {
+  "shown": "ghbdtn",
+  "layout": "en",
+  "fix": true,
+  "result": "привет"
+ },
+ {
+  "shown": "руддщ",
+  "layout": "ru",
+  "fix": true,
+  "result": "hello"
+ },
+ {
+  "shown": "yf",
+  "layout": "en",
+  "fix": true,
+  "result": "на"
+ },
+ {
+  "shown": "rj",
+  "layout": "en",
+  "fix": true,
+  "result": "ко"
+ },
+ {
+  "shown": "jy",
+  "layout": "en",
+  "fix": true,
+  "result": "он"
+ },
+ {
+  "shown": "pf",
+  "layout": "en",
+  "fix": true,
+  "result": "за"
+ },
+ {
+  "shown": "ye",
+  "layout": "en",
+  "fix": true,
+  "result": "ну"
+ },
+ {
+  "shown": "Dc`",
+  "layout": "en",
+  "fix": true,
+  "result": "Всё"
+ },
+ {
+  "shown": "в",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "и",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "на",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "не",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "да",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "нет",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ок",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ёж",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "всё",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "её",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ещё",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "съел",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "объём",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "мы",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ем",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "уч",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "рук",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "лун",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "шт",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ВК",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "ИП",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "shown": "a",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "I",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "it",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "on",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "in",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "is",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "to",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "or",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "ok",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "no",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "the",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "and",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "vs",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "vk",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "tv",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "re",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "ID",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "OK",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "to,",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "it's",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "shown": "hello.",
+  "layout": "en",
+  "fix": false
+ }
+]

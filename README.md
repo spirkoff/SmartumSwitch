@@ -8,6 +8,14 @@
 
 [English below](#english)
 
+## Версии
+
+| Система | Версия |
+|---|---|
+| Windows | [0.4.1](https://github.com/spirkoff/SmartumSwitch/releases/tag/windows-v0.4.1) |
+| macOS | [0.1.7](https://github.com/spirkoff/SmartumSwitch/releases/tag/macos-v0.1.7) |
+| Linux | [0.2.0 на GitHub](https://github.com/spirkoff/SmartumSwitch/releases/tag/v0.2.0) |
+
 ## Что это
 
 SmartumSwitch автоматически исправляет слово, набранное в неправильной раскладке: `ghbdtn ` становится `привет `, `руддщ ` — `hello `, и раскладка переключается сама. Работает в обе стороны.

@@ -82,9 +82,50 @@ public sealed class Judge
     readonly Dictionary<string, WordList> dict = new();
     readonly Dictionary<string, (double tot, Dictionary<string, int> c)> bg = new();
     readonly Dictionary<string, HashSet<string>> shortWords = new();
+    readonly Dictionary<string, HashSet<string>> commonShort = new(), suspectValid = new();
     readonly double minLetters, bgMinLetters, margin, shownMinMax, otherMinMin, smooth;
     public HashSet<string> Exceptions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Product / company names the user always writes the same way (file words.txt). Typed right: never touched.
+    /// Typed in the wrong layout (УфынЛшесрут): always fixed to the name.</summary>
+    public HashSet<string> UserWords { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Built-in names (smARTum products) — the same rule as UserWords.</summary>
+    public static readonly string[] BuiltinBrands = { "CraftReports", "EasyKitchen" };
+    static readonly HashSet<string> BuiltinSet = new(BuiltinBrands, StringComparer.OrdinalIgnoreCase);
     public static string Other(string lay) => lay == "en" ? "ru" : "en";
+
+    bool IsBrand(string s) => s.Length >= 2 && (BuiltinSet.Contains(s) || UserWords.Contains(s));
+
+    static readonly Regex CamelSplit = new(@"(?<=[a-zа-яё])(?=[A-ZА-ЯЁ])", RegexOptions.Compiled);
+
+    /// <summary>"EasyKitchen" → [Easy, Kitchen]; null when the word has no inner capital (not CamelCase).</summary>
+    static string[]? CamelParts(string w)
+    {
+        if (w.Length < 5 || !w.All(Text.IsLetter)) return null;
+        var parts = CamelSplit.Split(w);
+        return parts.Length >= 2 && parts.All(p => p.Length >= 2) ? parts : null;
+    }
+
+    /// <summary>Every capital-started part of a CamelCase word is a dictionary word of that layout.</summary>
+    bool CamelValid(string w, string lay)
+    {
+        var parts = CamelParts(w);
+        return parts != null && parts.All(p => Valid(lay, p));
+    }
+
+    // Russian one-letter words typed on the Latin keys: и=b в=d к=r о=j с=c у=e я=z а=f
+    static readonly Dictionary<char, char> SingleRu = new() { ['b'] = 'и', ['d'] = 'в', ['r'] = 'к', ['j'] = 'о', ['c'] = 'с', ['e'] = 'у', ['z'] = 'я', ['f'] = 'а' };
+
+    /// <summary>A lone Latin letter between words (CraftReports b EasyKitchen → «и»). Needs the layout of the previous word:
+    /// after a Russian word any one-letter word is accepted; after an English word only «и» and «в», lower case.</summary>
+    static (bool fix, string why) SingleLetter(string d, string L, string prev)
+    {
+        if (L != "en" || d.Length != 1 || d[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z')) return (false, "short");
+        char lo = char.ToLowerInvariant(d[0]);
+        if (!SingleRu.ContainsKey(lo)) return (false, "short");
+        if (prev == "ru") return (true, "single");
+        if (prev == "en" && char.IsLower(d[0]) && lo is 'b' or 'd') return (true, "single");
+        return (false, "short");
+    }
 
     public Judge()
     {
@@ -103,23 +144,16 @@ public sealed class Judge
         otherMinMin = R.GetProperty("bigram_other_min_min").GetDouble(); smooth = R.GetProperty("bigram_smoothing").GetDouble();
         foreach (var p in R.GetProperty("short_words").EnumerateObject())
             shortWords[p.Name] = p.Value.EnumerateArray().Select(e => e.GetString()!).ToHashSet();
-        foreach (var p in R.GetProperty("known_words").EnumerateObject())
-            if (!p.Name.StartsWith("_"))
-                knownWords[p.Name] = p.Value.EnumerateArray().Select(e => e.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    readonly Dictionary<string, HashSet<string>> knownWords = new();
-    /// <summary>User words (brands, names): valid in the layout of their letters.</summary>
-    public void AddWords(IEnumerable<string> words)
-    {
-        foreach (var raw in words)
+        foreach (var lay in new[] { "ru", "en" }) { commonShort[lay] = new(shortWords[lay]); suspectValid[lay] = new(); }
+        if (R.TryGetProperty("common_short", out var cs))
         {
-            var w = raw.Trim(); if (w.Length == 0 || w.StartsWith("#")) continue;
-            var lay = w.Any(ch => (ch >= 'а' && ch <= 'я') || (ch >= 'А' && ch <= 'Я') || ch == 'ё' || ch == 'Ё') ? "ru" : "en";
-            knownWords[lay].Add(w);
+            foreach (var lay in new[] { "ru", "en" })
+                if (cs.TryGetProperty(lay, out var a)) foreach (var e in a.EnumerateArray()) commonShort[lay].Add(e.GetString()!);
+            if (cs.TryGetProperty("suspect_valid", out var sv))
+                foreach (var lay in new[] { "ru", "en" })
+                    if (sv.TryGetProperty(lay, out var a)) foreach (var e in a.EnumerateArray()) suspectValid[lay].Add(e.GetString()!);
         }
     }
-    bool Known(string lay, string w) => Valid(lay, w) || (knownWords.TryGetValue(lay, out var k) && k.Contains(w));
 
     public bool Valid(string lay, string w) => dict[lay].Check(w);
 
@@ -135,16 +169,33 @@ public sealed class Judge
         return (sum / (w.Length - 1), mn);
     }
 
-    public (bool fix, string why) ShouldFix(string shown, string other, string L, string O)
+    /// <param name="prev">Layout ("ru"/"en") of the word typed just before this one in the same place, or null when unknown.</param>
+    public (bool fix, string why) ShouldFix(string shown, string other, string L, string O, string? prev = null)
     {
         string d = Text.Core(shown), o = Text.Core(other);
         if (Exceptions.Contains(d) || Exceptions.Contains(o) || Exceptions.Contains(shown)) return (false, "exception");
+        if (IsBrand(d)) return (false, "brand");
+        if (IsBrand(o) && o.All(Text.IsLetter)) return (true, "brand_other");
         int nd = d.Count(Text.IsLetter), no = o.Count(Text.IsLetter);
+        if (nd == 1 && no == 1 && prev != null) return SingleLetter(d, L, prev);
         if (no < minLetters || no < nd) return (false, "short");
         if (!o.All(Text.IsLetter)) return (false, "punct");
-        if (d.Length > 0 && Known(L, d)) return (false, "valid");
+        if (d.Length > 0 && Valid(L, d))
+        {
+            // Rule 3a (core/RULES.md): a short word accepted by the dictionary only as an abbreviation (jr, vs, kb), or with an
+            // edge key that is a letter in the other layout (dc` = всё), may still be the other layout's common word.
+            bool allCaps = nd >= 2 && d.All(c => !char.IsLetter(c) || char.IsUpper(c));
+            if (no <= 3 && nd <= 3 && !allCaps && commonShort[O].Contains(o.ToLowerInvariant()))
+            {
+                string dl = d.ToLowerInvariant();
+                if (no > nd || suspectValid[L].Contains(dl) || (nd == 2 && !commonShort[L].Contains(dl))) return (true, "short_valid");
+            }
+            return (false, "valid");
+        }
+        if (CamelValid(d, L)) return (false, "camel_valid");
+        if (CamelValid(o, O)) return (true, "camel");
         if (no == 2) return (shortWords[O].Contains(o.ToLowerInvariant()) && !shortWords[L].Contains(d.ToLowerInvariant()), "short2");
-        if (Known(O, o)) return (true, "dict");
+        if (Valid(O, o)) return (true, "dict");
         if (no >= bgMinLetters && d.Length > 0 && d.All(Text.IsLetter))
         {
             var sd = Score(d, L); var so = Score(o, O);

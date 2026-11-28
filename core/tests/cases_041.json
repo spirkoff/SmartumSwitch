@@ -1,0 +1,236 @@
+[
+ {
+  "what": "EasyKitchen typed in RU",
+  "shown": "УфынЛшесрут",
+  "layout": "ru",
+  "fix": true,
+  "result": "EasyKitchen"
+ },
+ {
+  "what": "CraftReports typed in RU",
+  "shown": "СкфаеКузщкеы",
+  "layout": "ru",
+  "fix": true,
+  "result": "CraftReports"
+ },
+ {
+  "what": "CraftReports typed right",
+  "shown": "CraftReports",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "EasyKitchen typed right",
+  "shown": "EasyKitchen",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "lower case brand",
+  "shown": "craftreports",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "lower case brand in RU",
+  "shown": "скфаекузщкеы",
+  "layout": "ru",
+  "fix": true,
+  "result": "craftreports"
+ },
+ {
+  "what": "b after English word",
+  "shown": "b",
+  "layout": "en",
+  "fix": true,
+  "result": "и",
+  "prev": "en"
+ },
+ {
+  "what": "b after Russian word",
+  "shown": "b",
+  "layout": "en",
+  "fix": true,
+  "result": "и",
+  "prev": "ru"
+ },
+ {
+  "what": "d after English word",
+  "shown": "d",
+  "layout": "en",
+  "fix": true,
+  "result": "в",
+  "prev": "en"
+ },
+ {
+  "what": "z after Russian word",
+  "shown": "z",
+  "layout": "en",
+  "fix": true,
+  "result": "я",
+  "prev": "ru"
+ },
+ {
+  "what": "c after Russian word",
+  "shown": "c",
+  "layout": "en",
+  "fix": true,
+  "result": "с",
+  "prev": "ru"
+ },
+ {
+  "what": "r after Russian word",
+  "shown": "r",
+  "layout": "en",
+  "fix": true,
+  "result": "к",
+  "prev": "ru"
+ },
+ {
+  "what": "j after Russian word",
+  "shown": "j",
+  "layout": "en",
+  "fix": true,
+  "result": "о",
+  "prev": "ru"
+ },
+ {
+  "what": "e after Russian word",
+  "shown": "e",
+  "layout": "en",
+  "fix": true,
+  "result": "у",
+  "prev": "ru"
+ },
+ {
+  "what": "f after Russian word",
+  "shown": "f",
+  "layout": "en",
+  "fix": true,
+  "result": "а",
+  "prev": "ru"
+ },
+ {
+  "what": "c after English word is kept",
+  "shown": "c",
+  "layout": "en",
+  "fix": false,
+  "prev": "en"
+ },
+ {
+  "what": "B after English word is kept",
+  "shown": "B",
+  "layout": "en",
+  "fix": false,
+  "prev": "en"
+ },
+ {
+  "what": "b without a previous word is kept",
+  "shown": "b",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "English a is kept",
+  "shown": "a",
+  "layout": "en",
+  "fix": false,
+  "prev": "en"
+ },
+ {
+  "what": "English I is kept",
+  "shown": "I",
+  "layout": "en",
+  "fix": false,
+  "prev": "ru"
+ },
+ {
+  "what": "lone Russian letter is kept",
+  "shown": "и",
+  "layout": "ru",
+  "fix": false,
+  "prev": "en"
+ },
+ {
+  "what": "CamelCase RU→EN",
+  "shown": "ЦщквЗкуыы",
+  "layout": "ru",
+  "fix": true,
+  "result": "WordPress"
+ },
+ {
+  "what": "CamelCase EN→RU",
+  "shown": "Dt,Vfcnth",
+  "layout": "en",
+  "fix": true,
+  "result": "ВебМастер"
+ },
+ {
+  "what": "valid CamelCase is kept",
+  "shown": "YouTube",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "valid CamelCase RU is kept",
+  "shown": "ВебМастер",
+  "layout": "ru",
+  "fix": false
+ },
+ {
+  "what": "all-caps is not CamelCase",
+  "shown": "USB",
+  "layout": "en",
+  "fix": false
+ },
+ {
+  "what": "user word typed right",
+  "shown": "Смартум",
+  "layout": "ru",
+  "fix": false,
+  "words": [
+   "Смартум",
+   "QwertyFoo"
+  ]
+ },
+ {
+  "what": "user word typed in EN",
+  "shown": "Cvfhnev",
+  "layout": "en",
+  "fix": true,
+  "result": "Смартум",
+  "words": [
+   "Смартум",
+   "QwertyFoo"
+  ]
+ },
+ {
+  "what": "user latin word typed in RU",
+  "shown": "ЙцукенАщщ",
+  "layout": "ru",
+  "fix": true,
+  "result": "QwertyFoo",
+  "words": [
+   "Смартум",
+   "QwertyFoo"
+  ]
+ },
+ {
+  "what": "exception keeps the word",
+  "shown": "CraftReports",
+  "layout": "en",
+  "fix": false,
+  "exceptions": [
+   "CraftReports"
+  ]
+ },
+ {
+  "what": "exception also blocks the fix",
+  "shown": "СкфаеКузщкеы",
+  "layout": "ru",
+  "fix": false,
+  "exceptions": [
+   "CraftReports"
+  ]
+ }
+]

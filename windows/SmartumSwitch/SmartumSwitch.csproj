@@ -13,7 +13,7 @@
     <Company>smARTum</Company>
     <Copyright>Copyright (c) 2026 smARTum. MIT License.</Copyright>
     <Description>SmartumSwitch — keyboard layout switcher (QWERTY / ЙЦУКЕН)</Description>
-    <Version>0.2.0</Version>
+    <Version>0.4.1</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>

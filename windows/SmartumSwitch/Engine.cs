@@ -15,11 +15,12 @@ sealed class Engine : IDisposable
 {
     static readonly IntPtr Magic = new(0x534D5357); // "SMSW": marks our own SendInput events
     const int VK_BACK = 0x08, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_PAUSE = 0x13, VK_CAPITAL = 0x14,
-              VK_SPACE = 0x20, VK_LEFT = 0x25, VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3,
+              VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_LEFT = 0x25, VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3,
               VK_LMENU = 0xA4, VK_RMENU = 0xA5, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
-    const ushort SC_BACK = 0x0E, SC_SPACE = 0x39, SC_LSHIFT = 0x2A;
+    const ushort SC_BACK = 0x0E, SC_RETURN = 0x1C, SC_SPACE = 0x39, SC_LSHIFT = 0x2A;
 
     public volatile bool Enabled = true;
+    public volatile string? Conflict;              // another switcher is running (Caramba, Punto)
     public Judge? Judge;                       // null while dictionaries load
     public event Action<string>? Notify;
     public event Action? ToggleRequested;
@@ -33,14 +34,27 @@ sealed class Engine : IDisposable
     bool busy;
     readonly List<(KBDLLHOOKSTRUCT k, bool down)> held = new();
     readonly HashSet<string> sessionIgnore = new();
+    // Layout of the word typed just before (same window, ≤ 30 s ago, ended by a space): context for a lone letter («CraftReports b ...»).
+    string? prevLayout; double prevAt; IntPtr prevHwnd; string? fixedTo;
     readonly BlockingCollection<Action> jobs = new();
+    readonly HotkeyMatcher hk = new();   // layout-switch keys (guarded by gate)
+    // 0.4.0 (ported from macOS 0.1.6), all guarded by gate
+    readonly SwitchGuard switchGuard = new();      // no auto-fix right after a manual layout switch
+    readonly WordLayouts wordLayouts = new();      // layout of each letter of the current word
+    double wordStart;
+    double ownSwitchAt = double.NegativeInfinity;  // last layout change made by fix / rollback / manual fix
+    IntPtr observedHwnd; string? observedLayout;   // what the tray poll saw last
+    int switchGen;
+    /// <summary>Manual-fix key (Pause by default); Shift + it turns auto-correction on/off.</summary>
+    public volatile uint FixVk = 0x13;
+    static double Now() => Environment.TickCount64 / 1000.0;
     readonly HookProc kbProc, msProc;
     IntPtr kbHook, msHook; uint hookTid;
     readonly Thread hookThread, worker;
     readonly bool selfElevated = SelfElevated();
     public static HashSet<string> BlockApps = new(), BlockTitles = new();
 
-    record Last(List<(int idx, bool shift)> Keys, string Layout, IntPtr Hwnd);
+    record Last(List<(int idx, bool shift)> Keys, string Layout, IntPtr Hwnd, uint TermVk, bool TermExt);
 
     public Engine()
     {
@@ -70,6 +84,59 @@ sealed class Engine : IDisposable
         if (msHook != IntPtr.Zero) UnhookWindowsHookEx(msHook);
     }
 
+    /// <summary>Layout-switch keys that this program handles itself (see LayoutKeys.OwnKeys).</summary>
+    public void SetHotkeys(List<Hotkey> keys) { lock (gate) { hk.Keys = keys; hk.Clear(); } }
+
+    /// <summary>Under gate, in the hook: a layout-switch key fired. Blocks auto-fix of the word around it and queues the switch.</summary>
+    void HotkeyFired(string? target)
+    {
+        Reset(); last = null;
+        switchGuard.NoteSwitch(Now());
+        jobs.Add(() => SwitchTo(target));
+    }
+
+    /// <summary>Worker. Selects the target layout (fixed target in direct mode, else the opposite one) and checks again after
+    /// 0.3 and 0.8 s: if the window went back to the old layout (the app refused, or something switched it back), selects it again.</summary>
+    void SwitchTo(string? fixedTarget)
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return;
+        string? before = LayoutOf(hwnd);
+        string target = SwitchRules.TargetFor(fixedTarget, before);
+        if (before == target) { Count("hotkey_same"); return; }
+        SwitchLayout(target, hwnd);
+        Count(fixedTarget == null ? "hotkey_switch" : "hotkey_direct");
+        int g = Interlocked.Increment(ref switchGen);
+        foreach (int ms in new[] { 300, 800 })
+            Task.Delay(ms).ContinueWith(_ =>
+            {
+                try
+                {
+                    jobs.Add(() =>
+                    {
+                        if (Volatile.Read(ref switchGen) != g || GetForegroundWindow() != hwnd) return;
+                        if (SwitchRules.NeedReassert(LayoutOf(hwnd), target, before)) { SwitchLayout(target, hwnd); Count("hotkey_reassert"); }
+                    });
+                }
+                catch (InvalidOperationException) { }   // shutting down
+            });
+    }
+
+    /// <summary>Tray poll (every 200 ms): a layout change in the same window not made by the fixer itself (Alt+Shift, Win+Space,
+    /// the language bar) blocks auto-fix of the word typed around it — like macOS 0.1.6.</summary>
+    public void ObserveLayout(IntPtr hwnd, string? lay)
+    {
+        lock (gate)
+        {
+            double t = Now();
+            if (hwnd == observedHwnd && lay != null && observedLayout != null && lay != observedLayout && t - ownSwitchAt > 1.5)
+                switchGuard.NoteSwitch(t);
+            observedHwnd = hwnd; observedLayout = lay;
+        }
+    }
+
+    void MarkOwnSwitch() { lock (gate) ownSwitchAt = Now(); }
+
     public void Dispose()
     {
         if (hookTid != 0) PostThreadMessage(hookTid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
@@ -83,7 +150,9 @@ sealed class Engine : IDisposable
         {
             int m = (int)wParam;
             if (m is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN)
-                lock (gate) { Reset(); last = null; }
+                lock (gate) { Reset(); last = null; prevLayout = null; hk.NoteOther(); }
+            else if (m is WM_MOUSEWHEEL or WM_MOUSEHWHEEL)
+                lock (gate) hk.NoteOther();   // Ctrl+wheel (zoom), Shift+wheel must not count as a short Ctrl/Shift press
         }
         return CallNextHookEx(msHook, nCode, wParam, lParam);
     }
@@ -99,7 +168,10 @@ sealed class Engine : IDisposable
         {
             bool repeat = down && physDown.Contains(k.vkCode);
             if (down) physDown.Add(k.vkCode); else physDown.Remove(k.vkCode);
+            var (fire, swallowHk) = hk.Feed(k.vkCode, down, k.time);
+            if (fire) HotkeyFired(hk.FiredTarget);
             if (!down && swallowUp.Remove(k.vkCode)) return (IntPtr)1;
+            if (swallowHk) { if (down) swallowUp.Add(k.vkCode); return (IntPtr)1; }
             if (busy)
             {
                 if (!repeat) held.Add((k, down));
@@ -120,14 +192,15 @@ sealed class Engine : IDisposable
     bool Win => physDown.Contains(VK_LWIN) || physDown.Contains(VK_RWIN);
     static bool IsModifier(uint vk) => vk is VK_SHIFT or VK_CONTROL or VK_MENU or (>= VK_LSHIFT and <= VK_RMENU) or VK_LWIN or VK_RWIN;
 
-    void Reset() { word.Clear(); dirty = false; wordHwnd = IntPtr.Zero; wordLayout = null; }
+    void Reset() { word.Clear(); dirty = false; wordHwnd = IntPtr.Zero; wordLayout = null; wordLayouts.Start(null); }
 
-    /// <summary>Returns true to swallow the key. Called under lock on the hook thread — must be fast.</summary>
+    /// <summary>Returns true to swallow the key. Called under lock (Monitor is reentrant) on the hook thread — must be fast.</summary>
     bool OnKey(KBDLLHOOKSTRUCT k, bool down, bool repeat)
     {
         if (!down) return false;
+        Count("keys");
         uint vk = k.vkCode;
-        if (vk == VK_PAUSE)
+        if (vk == FixVk)
         {
             Reset(); last = null;
             if (Shift) ToggleRequested?.Invoke();
@@ -135,8 +208,9 @@ sealed class Engine : IDisposable
             return true;
         }
         if (IsModifier(vk) || vk == VK_CAPITAL) return false;
-        if (Ctrl || Alt || Win) { Reset(); last = null; return false; }
+        if (Ctrl || Alt || Win) { Reset(); last = null; prevLayout = null; return false; }
         if (!Enabled) return false;
+        if (Conflict != null) return false;
         if (repeat) { Reset(); dirty = true; last = null; return false; }
 
         if (last != null)
@@ -147,45 +221,148 @@ sealed class Engine : IDisposable
         int idx = (k.flags & LLKHF_EXTENDED) == 0 ? Layout.IndexOfScan((int)k.scanCode) : -1;
         if (idx >= 0)
         {
-            if (word.Count == 0) { wordHwnd = GetForegroundWindow(); wordLayout = LayoutOf(wordHwnd); }
+            if (word.Count == 0)
+            {
+                wordHwnd = GetForegroundWindow();
+                wordLayout = LayoutOfKey(k, wordHwnd) ?? LayoutOf(wordHwnd);
+                wordStart = Now();
+                wordLayouts.Start(wordLayout);
+                if (wordLayout == null) Count("no_layout");
+            }
+            else wordLayouts.Add(LayoutOfKey(k, wordHwnd));
             word.Add((idx, Shift));
             return false;
         }
-        if (vk == VK_SPACE)
-        {
-            bool swallow = false;
-            if (word.Count > 0 && !dirty && !Shift && wordLayout != null && Judge != null && GetForegroundWindow() == wordHwnd)
-            {
-                string L = wordLayout, O = Judge.Other(L);
-                var keys = word.ToList();
-                if (FindHkl(O) != IntPtr.Zero && !sessionIgnore.Contains(Key(keys)))
-                {
-                    bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-                    var (fix, why) = Judge.ShouldFix(Layout.Render(keys, L, caps), Layout.Render(keys, O, caps), L, O);
-                    Count("checked");
-                    if (fix)
-                    {
-                        var hwnd = wordHwnd; busy = true; swallow = true;
-                        jobs.Add(() => Fix(keys, L, O, hwnd, why));
-                    }
-                }
-            }
-            Reset();
-            return swallow;
-        }
+        if (vk == VK_SPACE || vk == VK_RETURN)
+            return EndWord(vk, (k.flags & LLKHF_EXTENDED) != 0, Shift);
         if (vk == VK_BACK) { if (word.Count > 0) word.RemoveAt(word.Count - 1); else dirty = true; return false; }
         if (vk is >= 0x30 and <= 0x39 or 0xBD or 0xBB or 0xDC or 0xE2 or >= 0x60 and <= 0x6F) { dirty = true; return false; }
-        Reset(); last = null;
+        Reset(); last = null; prevLayout = null;
         return false;
     }
+
+    /// <summary>Space / Enter ends the word. Logs a reason (never the text). Returns true to swallow the terminator until after a fix.</summary>
+    bool EndWord(uint termVk, bool termExt, bool shift)
+    {
+        var fg = GetForegroundWindow();
+        string? wl = wordLayout; int wc = word.Count;
+        string? ctx = prevLayout != null && prevHwnd == fg && Now() - prevAt < 30 ? prevLayout : null;
+        fixedTo = null;
+        try { return EndWordCore(termVk, termExt, shift, fg, ctx); }
+        finally
+        {
+            // remember this word as the context of the next one (only a word ended by a plain space)
+            if (wc == 0 && termVk == VK_SPACE && !shift) { /* double space: keep the context */ }
+            else if (termVk == VK_SPACE && !shift && wc >= 1 && wl != null) { prevLayout = fixedTo ?? wl; prevAt = Now(); prevHwnd = fg; }
+            else prevLayout = null;
+        }
+    }
+
+    bool EndWordCore(uint termVk, bool termExt, bool shift, IntPtr fg, string? prev)
+    {
+        var (name, _) = ProcessInfo(fg);
+        bool swallow = false;
+        if (word.Count == 0) { Reset(); return false; }
+        if (dirty) { Count("skip_dirty"); Reset(); return false; }
+        if (shift) { Reset(); return false; }
+        if (!switchGuard.AllowsFix(wordStart)) { Count("skip_switch"); Reset(); return false; }
+        if (wordLayouts.Mixed) { Count("skip_mixed"); Reset(); return false; }
+        if (wordLayout == null) { Count("skip_layout"); Log.Write($"skip layout=nil app={SafeName(name)} letters={word.Count}"); Reset(); return false; }
+        if (Judge == null) { Count("skip_judge"); Reset(); return false; }
+        if (fg != wordHwnd) { Count("skip_focus"); Log.Write($"skip focus app={SafeName(name)}"); Reset(); return false; }
+        string L = wordLayout, O = Judge.Other(L);
+        var keys = word.ToList();
+        if (FindHkl(O) == IntPtr.Zero) { Count("skip_no_other"); Reset(); return false; }
+        if (sessionIgnore.Contains(Key(keys))) { Count("skip_ignored"); Reset(); return false; }
+        bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        var (fix, why) = Judge.ShouldFix(Layout.Render(keys, L, caps), Layout.Render(keys, O, caps), L, O, prev);
+        Count("checked");
+        if (fix)
+        {
+            var hwnd = wordHwnd; busy = true; swallow = true; fixedTo = O;
+            Log.Write($"fix {why} layout={L}->{O} app={SafeName(name)} letters={keys.Count}");
+            jobs.Add(() => Fix(keys, L, O, hwnd, why, termVk, termExt));
+        }
+        else Count("keep_" + why);
+        Reset();
+        return swallow;
+    }
+
+    static string SafeName(string name) => string.IsNullOrEmpty(name) ? "?" : name;
 
     static string Key(List<(int idx, bool shift)> keys) => string.Join(",", keys.Select(k => k.idx));
     void Count(string k) => Stats.AddOrUpdate(k, 1, (_, v) => v + 1);
 
+    public static string? FindConflict()
+    {
+        try
+        {
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+            {
+                try
+                {
+                    string n = p.ProcessName, l = n.ToLowerInvariant();
+                    if (l.Contains("caramba") || l.Contains("punto")) return n;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     // ---------------- layouts ----------------
     static string? LangOf(IntPtr hkl) => ((long)hkl & 0x3FF) switch { 0x09 => "en", 0x19 => "ru", _ => null };
 
-    static string? LayoutOf(IntPtr hwnd) => LangOf(GetKeyboardLayout(GetWindowThreadProcessId(hwnd, out _)));
+    static string? LangOfChar(char c) =>
+        c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') ? "en"
+        : c is >= '\u0400' and <= '\u04FF' ? "ru"
+        : null;
+
+    /// <summary>Layout of the focused thread (GetGUIThreadInfo), not just the foreground window's owner thread.</summary>
+    static uint FocusThread(IntPtr hwnd)
+    {
+        uint tid = GetWindowThreadProcessId(hwnd, out _);
+        var gi = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        if (GetGUIThreadInfo(0, ref gi) && gi.hwndFocus != IntPtr.Zero)
+            return GetWindowThreadProcessId(gi.hwndFocus, out _);
+        if (GetGUIThreadInfo(tid, ref gi) && gi.hwndFocus != IntPtr.Zero)
+            return GetWindowThreadProcessId(gi.hwndFocus, out _);
+        return tid;
+    }
+
+    static string? LayoutOf(IntPtr hwnd) => LangOf(GetKeyboardLayout(FocusThread(hwnd)));
+
+    /// <summary>"ru" / "en" for the window that has the keyboard focus right now (null: another language or no window). Used for the tray flag.</summary>
+    public static string? ForegroundLayout()
+    {
+        try { var h = GetForegroundWindow(); return h == IntPtr.Zero ? null : LayoutOf(h); }
+        catch { return null; }
+    }
+
+    /// <summary>Prefer the character this key would insert (ToUnicodeEx, no keyboard-state side effects); else the thread layout.</summary>
+    static string? LayoutOfKey(KBDLLHOOKSTRUCT k, IntPtr hwnd)
+    {
+        uint tid = FocusThread(hwnd);
+        var hkl = GetKeyboardLayout(tid);
+        var state = new byte[256];
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) { state[VK_SHIFT] = 0x80; state[VK_LSHIFT] = 0x80; }
+        if ((GetKeyState(VK_CAPITAL) & 1) != 0) state[VK_CAPITAL] = 0x01;
+        var sb = new System.Text.StringBuilder(8);
+        // 0x4: do not change keyboard state (no swallowed dead keys) — Windows 10+
+        int n = ToUnicodeEx(k.vkCode, k.scanCode, state, sb, sb.Capacity, 0x4, hkl);
+        if (n > 0)
+        {
+            string s = sb.ToString();
+            if (s.Length > 0)
+            {
+                var fromChar = LangOfChar(s[0]);
+                if (fromChar != null) return fromChar;
+            }
+        }
+        return LangOf(hkl);
+    }
 
     public static IntPtr FindHkl(string lay)
     {
@@ -201,7 +378,7 @@ sealed class Engine : IDisposable
     {
         var hkl = FindHkl(lay);
         if (hkl == IntPtr.Zero) return false;
-        uint tid = GetWindowThreadProcessId(hwnd, out _);
+        uint tid = FocusThread(hwnd);
         if (LangOf(GetKeyboardLayout(tid)) == lay) return true;
         var gi = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
         IntPtr target = GetGUIThreadInfo(tid, ref gi) && gi.hwndFocus != IntPtr.Zero ? gi.hwndFocus : hwnd;
@@ -252,7 +429,7 @@ sealed class Engine : IDisposable
             }
             foreach (var (k, down) in batch)
             {
-                if (k.vkCode == VK_PAUSE) continue;
+                if (k.vkCode == FixVk) continue;
                 bool ext = (k.flags & LLKHF_EXTENDED) != 0;
                 Send(k.scanCode != 0 ? Scan((ushort)k.scanCode, !down, ext) : Vk((ushort)k.vkCode, !down));
                 if (down) lock (gate) TrackReplayed(k);
@@ -263,24 +440,36 @@ sealed class Engine : IDisposable
     void TrackReplayed(KBDLLHOOKSTRUCT k)
     {
         int idx = (k.flags & LLKHF_EXTENDED) == 0 ? Layout.IndexOfScan((int)k.scanCode) : -1;
-        if (idx >= 0) { if (word.Count == 0) { wordHwnd = GetForegroundWindow(); wordLayout = LayoutOf(wordHwnd); } word.Add((idx, Shift)); }
-        else if (k.vkCode == VK_SPACE || !IsModifier(k.vkCode)) Reset();
-        if (k.vkCode == VK_SPACE) dirty = true; // words typed during a fix are not checked again
+        if (idx >= 0)
+        {
+            if (word.Count == 0)
+            {
+                wordHwnd = GetForegroundWindow();
+                wordLayout = LayoutOfKey(k, wordHwnd) ?? LayoutOf(wordHwnd);
+                wordStart = Now();
+                wordLayouts.Start(wordLayout);
+            }
+            else wordLayouts.Add(LayoutOfKey(k, wordHwnd));
+            word.Add((idx, Shift));
+        }
+        else if (k.vkCode is VK_SPACE or VK_RETURN || !IsModifier(k.vkCode)) Reset();
+        // 0.2.2: a word typed while a fix was running is not checked, but it must not poison the NEXT word.
+        // (0.2.1 set dirty=true here, which made the word after such a space skip the check.)
     }
 
     // ---------------- environment ----------------
     bool EnvOk(IntPtr hwnd)
     {
         var fg = GetForegroundWindow();
-        if (fg != hwnd) { Count("skip_focus"); return false; }
+        if (fg != hwnd) { Count("skip_focus"); Log.Write("skip focus (changed window)"); return false; }
         var cls = ClassName(fg);
         if (cls is "ConsoleWindowClass" or "CASCADIA_HOSTING_WINDOW_CLASS") { Count("skip_terminal"); return false; }
         var (name, elevated) = ProcessInfo(fg);
-        if (BlockApps.Contains(name)) { Count("skip_app"); return false; }
-        if (elevated == true && !selfElevated) { Count("skip_elevated"); return false; }
+        if (BlockApps.Contains(name)) { Count("skip_app"); Log.Write($"skip app={SafeName(name)}"); return false; }
+        if (elevated == true && !selfElevated) { Count("skip_elevated"); Log.Write($"skip elevated app={SafeName(name)}"); return false; }
         var title = WindowText(fg).ToLowerInvariant();
-        if (BlockTitles.Any(title.Contains)) { Count("skip_title"); return false; }
-        if (IsPasswordFocused()) { Count("skip_password"); return false; }
+        if (BlockTitles.Any(title.Contains)) { Count("skip_title"); Log.Write($"skip title app={SafeName(name)}"); return false; }
+        if (IsPasswordFocused()) { Count("skip_password"); Log.Write($"skip password app={SafeName(name)}"); return false; }
         return true;
     }
 
@@ -299,16 +488,23 @@ sealed class Engine : IDisposable
     }
 
     // ---------------- jobs (worker thread) ----------------
-    void Fix(List<(int idx, bool shift)> keys, string L, string O, IntPtr hwnd, string why)
+    static void TapTerminator(uint vk, bool ext)
+    {
+        if (vk == VK_RETURN) { Send(Scan(SC_RETURN, false, ext)); Send(Scan(SC_RETURN, true, ext)); }
+        else TapScan(SC_SPACE);
+    }
+
+    void Fix(List<(int idx, bool shift)> keys, string L, string O, IntPtr hwnd, string why, uint termVk, bool termExt)
     {
         try
         {
-            if (!EnvOk(hwnd)) { TapScan(SC_SPACE); return; }
+            if (!EnvOk(hwnd)) { TapTerminator(termVk, termExt); return; }
             for (int i = 0; i < keys.Count; i++) TapScan(SC_BACK);
+            MarkOwnSwitch();
             bool switched = SwitchLayout(O, hwnd);
             Replay(keys);          // if switching failed this simply restores the original text
-            TapScan(SC_SPACE);
-            if (switched) { lock (gate) last = new Last(keys, L, hwnd); Count("fixed_" + why); }
+            TapTerminator(termVk, termExt);
+            if (switched) { lock (gate) last = new Last(keys, L, hwnd, termVk, termExt); Count("fixed_" + why); }
             else Count("error_layout");
         }
         finally { FlushHeld(); }
@@ -320,9 +516,10 @@ sealed class Engine : IDisposable
         {
             if (!EnvOk(l.Hwnd)) { TapScan(SC_BACK); return; }
             for (int i = 0; i < l.Keys.Count + 1; i++) TapScan(SC_BACK);
+            MarkOwnSwitch();
             SwitchLayout(l.Layout, l.Hwnd);
             Replay(l.Keys);
-            TapScan(SC_SPACE);
+            TapTerminator(l.TermVk, l.TermExt);
             lock (gate) sessionIgnore.Add(Key(l.Keys));
             Count("rollback");
         }
@@ -346,6 +543,7 @@ sealed class Engine : IDisposable
             Clip.SetText(fixedText);
             Combo(VK_CONTROL, (ushort)'V');
             Thread.Sleep(300);
+            MarkOwnSwitch();
             SwitchLayout(target, fg);
             Restore(saved);
             Count("manual");

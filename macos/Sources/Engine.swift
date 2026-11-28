@@ -6,6 +6,7 @@
 // or the last word by hand; Shift+Pause turns automatic correction on/off.
 // PRIVACY: typed text is never written anywhere; the log contains only counters and errors.
 import Cocoa
+import Carbon
 
 struct Key { let idx: Int; let shift: Bool; let code: Int; let flags: CGEventFlags }
 
@@ -38,7 +39,20 @@ final class Engine {
     private var last: (keys: [Key], layout: String, pid: pid_t, ruVariant: RuVariant)?
     private var held: [CGEvent] = []
     private var swallowUp = Set<Int>()
+    private let hk = HotkeyMatcher()                    // layout-switch keys (guarded by lock)
+    private var switchGuard = SwitchGuard()             // no auto-fix right after a manual layout switch
+    private var wordLayouts = WordLayouts()             // layout of each letter of the current word
+    private var wordStart: TimeInterval = 0
+    private var layoutHistory = LayoutHistory()
+    private var ownSwitchAt: TimeInterval = -.infinity  // last layout change made by fix/rollback/manual fix
+    private var switchGen = 0
+    static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var sessionIgnore = Set<String>()
+    // Layout of the word typed just before (same app, ≤ 30 s ago, ended by a plain space): context for a lone letter («CraftReports b ...»).
+    private var prevLayout: String?
+    private var prevAt: TimeInterval = 0
+    private var prevPid: pid_t = 0
+    private var fixedTo: String?
     private(set) var stats: [String: Int] = [:]
 
     func setup() {
@@ -46,6 +60,18 @@ final class Engine {
         let r = Res.json("rules.json")
         blockApps = (r["block_apps_macos"] as? [String]) ?? []
         blockTitles = (r["block_titles"] as? [String]) ?? []
+        layoutHistory.record(Layouts.current(), at: Engine.now())
+        // Any layout change: remember it; one not made by the fixer itself (hotkey, Control+Space, menu, the system's
+        // Caps Lock option) also blocks auto-fix of the word typed around it.
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                                                            object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            let t = Engine.now(), l = Layouts.current()
+            self.lock.lock()
+            self.layoutHistory.record(l, at: t)
+            if t - self.ownSwitchAt > 1.5 { self.switchGuard.noteSwitch(at: t) }
+            self.lock.unlock()
+        }
     }
 
     private func refreshRuLayout(force: Bool = false) {
@@ -56,6 +82,36 @@ final class Engine {
         ruVariant = Layouts.ruVariant(src)
         keyIndex = Layouts.keyIndex(ruVariant: ruVariant)
     }
+
+    /// Layout-switch keys handled by this program (in addition to the system ones).
+    func setHotkeys(_ keys: [Hotkey]) { lock.lock(); hk.keys = keys; hk.clear(); lock.unlock() }
+
+    /// A layout-switch key was pressed (under lock, in the tap): block auto-fix and pick the target — the opposite of
+    /// the layout the user had just before the press.
+    private func hotkeyFired(at t: TimeInterval) {
+        reset(); last = nil
+        switchGuard.noteSwitch(at: t)
+        let before = layoutHistory.layout(before: t) ?? Layouts.current() ?? "en"
+        let target = Layout.other(before)
+        DispatchQueue.main.async { self.switchTo(target) }
+    }
+
+    /// Main thread. Selects `target` and checks again shortly after: if something switched it back (the system's own
+    /// "Caps Lock switches input source" option reacting to the same press), selects it again.
+    private func switchTo(_ target: String) {
+        _ = Layouts.select(target)
+        count("hotkey_switch")
+        switchGen += 1
+        let g = switchGen
+        for d in [0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in
+                guard let self = self, self.switchGen == g else { return }
+                if Layouts.current() != target { _ = Layouts.select(target); self.count("hotkey_reassert") }
+            }
+        }
+    }
+
+    private func markOwnSwitch() { lock.lock(); ownSwitchAt = Engine.now(); lock.unlock() }
 
     func count(_ k: String) { lock.lock(); stats[k, default: 0] += 1; lock.unlock() }
     func takeStats() -> [String: Int] { lock.lock(); defer { stats = [:]; lock.unlock() }; return stats }
@@ -93,21 +149,32 @@ final class Engine {
         let pass = Unmanaged.passUnretained(e)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            lock.lock(); hk.clear(); lock.unlock()      // key-up events may have been missed
             Log.write("tap re-enabled"); return pass
         }
         if e.getIntegerValueField(.eventSourceUserData) == Input.magic { return pass }   // ours
         lock.lock(); defer { lock.unlock() }
         switch type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            reset(); last = nil; return pass
+            reset(); last = nil; prevLayout = nil; return pass
         case .flagsChanged:
+            let code = Int(e.getIntegerValueField(.keyboardEventKeycode))
+            // flagsChanged has no up/down field: a modifier is down when its device bit is set; Caps Lock reports every change as a press
+            let isDown = code == MK.caps ? true : (MK.deviceBit[code].map { e.flags.rawValue & $0 != 0 } ?? false)
+            let t = Engine.now()
+            let r = code == MK.caps ? hk.feedCaps(at: t) : hk.feed(code, isDown)
+            if r.fire { hotkeyFired(at: t) }
+            if r.swallow { return nil }
             if busy { if let c = e.copy() { held.append(c) }; return nil }
             return pass
         case .keyDown, .keyUp:
             let code = Int(e.getIntegerValueField(.keyboardEventKeycode))
             let down = type == .keyDown
             let rep = e.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let r = hk.feed(code, down)
+            if r.fire { hotkeyFired(at: Engine.now()) }
             if !down && swallowUp.remove(code) != nil { return nil }
+            if r.swallow { if down { swallowUp.insert(code) }; return nil }
             if busy {
                 if !rep, let c = e.copy() { held.append(c) }
                 return nil
@@ -119,7 +186,7 @@ final class Engine {
         }
     }
 
-    private func reset() { word.removeAll(); dirty = false; wordPid = 0; wordLayout = nil }
+    private func reset() { word.removeAll(); dirty = false; wordPid = 0; wordLayout = nil; wordLayouts.start(nil) }
 
     /// Under lock, on the main thread — must be fast. Returns true to swallow the key.
     private func onKey(_ code: Int, _ flags: CGEventFlags, _ rep: Bool, _ event: CGEvent) -> Bool {
@@ -133,7 +200,7 @@ final class Engine {
         }
         if KC.modifiers.contains(code) { return false }
         if flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate) {
-            reset(); last = nil; return false
+            reset(); last = nil; prevLayout = nil; return false
         }
         if !enabled { return false }
         if conflict != nil { return false }
@@ -150,7 +217,11 @@ final class Engine {
                 wordPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
                 wordLayout = Layouts.layout(of: event) ?? Layouts.current()
                 wordRuVariant = ruVariant
+                wordStart = Engine.now()
+                wordLayouts.start(wordLayout)
                 if wordLayout == nil { stats["no_layout", default: 0] += 1 }
+            } else {
+                wordLayouts.add(Layouts.layout(of: event))
             }
             word.append(Key(idx: idx, shift: shift, code: code, flags: flags.intersection([.maskShift, .maskAlphaShift])))
             return false
@@ -160,7 +231,7 @@ final class Engine {
         }
         if code == KC.delete { if !word.isEmpty { word.removeLast() } else { dirty = true }; return false }
         if KC.dirty.contains(code) { dirty = true; return false }
-        reset(); last = nil
+        reset(); last = nil; prevLayout = nil
         return false
     }
 
@@ -170,19 +241,30 @@ final class Engine {
         let bid = (app?.bundleIdentifier ?? app?.localizedName ?? "?")
         let pid = app?.processIdentifier ?? 0
         defer { reset() }
+        let wl = wordLayout, wc = word.count
+        let ctx: String? = (prevLayout != nil && prevPid == pid && Engine.now() - prevAt < 30) ? prevLayout : nil
+        fixedTo = nil
+        // runs before reset(): remember this word as the context of the next one (only a word ended by a plain space)
+        defer {
+            if wc == 0 && terminator == KC.space && !shift { /* double space: keep the context */ }
+            else if terminator == KC.space && !shift && wc >= 1, let l = wl { prevLayout = fixedTo ?? l; prevAt = Engine.now(); prevPid = pid }
+            else { prevLayout = nil }
+        }
         if word.isEmpty { return false }
         if dirty { count("skip_dirty"); return false }
         if shift { return false }
+        if !switchGuard.allowsFix(wordStart: wordStart) { count("skip_switch"); return false }
+        if wordLayouts.mixed { count("skip_mixed"); return false }
         guard let L = wordLayout else { count("skip_layout"); Log.write("skip layout=nil bundle=\(bid) letters=\(word.count)"); return false }
         guard let j = judge else { count("skip_judge"); return false }
         if pid != wordPid { count("skip_focus"); Log.write("skip focus bundle=\(bid)"); return false }
         let O = Layout.other(L), keys = word, rv = wordRuVariant
         if Layouts.find(O) == nil { count("skip_no_other"); return false }
         if sessionIgnore.contains(Engine.sig(keys)) { count("skip_ignored"); return false }
-        let r = j.shouldFix(Engine.render(keys, L, caps, ruVariant: rv), Engine.render(keys, O, caps, ruVariant: rv), L, O)
+        let r = j.shouldFix(Engine.render(keys, L, caps, ruVariant: rv), Engine.render(keys, O, caps, ruVariant: rv), L, O, prev: ctx)
         stats["checked", default: 0] += 1
         if r.fix {
-            busy = true
+            busy = true; fixedTo = O
             Log.write("fix \(r.why) layout=\(L)->\(O) bundle=\(bid) letters=\(keys.count)")
             queue.async { self.fix(keys, L, O, pid, r.why, caps, ruVariant: rv, terminator: terminator) }
             return true
@@ -219,6 +301,7 @@ final class Engine {
         defer { flushHeld() }
         if !envOk(pid) { Input.tap(terminator); return }
         for _ in keys { Input.tap(KC.delete) }
+        markOwnSwitch()
         let switched = onMain { Layouts.select(O) }
         usleep(switchDelay)
         retype(keys, switched ? O : L, caps, ruVariant: ruVariant)   // if switching failed this simply restores the original text
@@ -230,6 +313,7 @@ final class Engine {
         defer { flushHeld() }
         if !envOk(l.pid) { Input.tap(KC.delete); return }
         for _ in 0...l.keys.count { Input.tap(KC.delete) }
+        markOwnSwitch()
         onMain { Layouts.select(l.layout) }
         usleep(switchDelay)
         retype(l.keys, l.layout, l.keys.first?.flags.contains(.maskAlphaShift) ?? false, ruVariant: l.ruVariant)
@@ -259,6 +343,7 @@ final class Engine {
         onMain { pb.clearContents(); pb.setString(fixed, forType: .string) }
         Input.tap(KC.v, flags: .maskCommand)
         usleep(300_000)
+        markOwnSwitch()
         onMain { Layouts.select(target) }
         onMain { Clip.restore(pb, saved) }
         count("manual")

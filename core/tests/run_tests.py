@@ -5,7 +5,18 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "..", "python"))
 from smartum_core import Judge, retype, OTHER
 cases = json.load(open(os.path.join(here, "cases.json"), encoding="utf-8"))
-def run(name, judge):
+def run41(name, make, cases):
+    """0.4.1/0.4.2 cases: names, CamelCase, a lone letter by the previous word (`prev`), user words, exceptions."""
+    bad = 0
+    for c in cases:
+        j = make(c.get("words", []), c.get("exceptions", []))
+        L = c["layout"]; other = retype(c["shown"], L)
+        fix, why = j.should_fix(c["shown"], other, L, OTHER[L], prev=c.get("prev"))
+        if fix != c["fix"] or (fix and c.get("result") and other != c["result"]):
+            bad += 1; print(f"  FAIL [{name}] {c['what']}: {c['shown']!r} ({L}) prev={c.get('prev')} expected fix={c['fix']} got {fix} ({why}) text={other}")
+    print(f"{name}: {len(cases) - bad}/{len(cases)} passed")
+    return bad
+def run(name, judge, cases=cases):
     bad = 0
     for c in cases:
         L = c["layout"]; other = retype(c["shown"], L)
@@ -15,6 +26,11 @@ def run(name, judge):
     print(f"{name}: {len(cases) - bad}/{len(cases)} passed")
     return bad
 bad = run("python-core", Judge())
+# 0.2.2 cases (short words, ё and edge letter keys). Windows + Python reference only; Linux/macOS Judges not ported yet.
+cases22 = json.load(open(os.path.join(here, "cases_022.json"), encoding="utf-8"))
+bad += run("python-core-0.2.2", Judge(), cases22)
+cases41 = json.load(open(os.path.join(here, "cases_041.json"), encoding="utf-8"))
+bad += run41("python-core-0.4.1", lambda w, e: Judge(exceptions=e, user_words=w), cases41)
 linux = os.path.join(here, "..", "..", "linux", "smartum-switch")
 if os.path.exists(linux):
     import types  # the daemon imports evdev at top level; the Judge does not need it
@@ -28,8 +44,13 @@ if os.path.exists(linux):
     src = open(linux, encoding="utf-8").read().split("# ---------- окружение")[0]
     ns = {"__name__": "smartum_linux"}; exec(src, ns)
     bad += run("linux-daemon", ns["Judge"]())
-    from smartum_core import RULES
-    for lay in ("en", "ru"):
-        if set(RULES["known_words"][lay]) != set(ns["KNOWN"][lay]):
-            bad += 1; print(f"  FAIL known_words[{lay}] differ between core/data/rules.json and linux/smartum-switch")
+    def mk(w, e):
+        j = ns["Judge"](); j.exc = {x.lower() for x in e}; j.exceptions = lambda: j.exc
+        j.words = {"en": {x.lower() for x in w if x.isascii()}, "ru": {x.lower() for x in w if not x.isascii()}}; j.user_words = lambda: j.words
+        return j
+    if "def single_letter" in src:   # a daemon older than 0.4.2 has no such rules
+        bad += run41("linux-daemon-0.4.1", mk, cases41)
+import subprocess
+if os.path.exists(linux) and "def set_prev" in open(linux, encoding="utf-8").read():
+    bad += subprocess.call([sys.executable, os.path.join(here, "linux_daemon_ctx.py")])
 sys.exit(1 if bad else 0)

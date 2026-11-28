@@ -12,6 +12,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var exceptionsDate: Date?
     static let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/SmartumSwitch")
     static let exceptionsURL = support.appendingPathComponent("exceptions.txt")
+    static let wordsURL = support.appendingPathComponent("words.txt")
+    var wordsDate: Date?
+    var pendingWords = Set<String>()
+    static let keysURL = support.appendingPathComponent("layout-keys.conf")
+    var keys: [Hotkey] = []
+    var keysText = ""
+    var keysDate: Date?
+    var keysWindow: KeysWindow?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let me = Bundle.main.bundleIdentifier ?? ""
@@ -22,7 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(statusLine)
         menu.addItem(.separator())
         toggleItem.target = self; menu.addItem(toggleItem)
+        let keysMenu = menu.addItem(withTitle: "Клавиши переключения…", action: #selector(openKeys), keyEquivalent: "")
+        keysMenu.target = self; keysMenu.toolTip = "Выбрать, какими клавишами переключать раскладку"
         menu.addItem(withTitle: "Исключения…", action: #selector(openExceptions), keyEquivalent: "").target = self
+        let wordsMenu = menu.addItem(withTitle: "Свои слова…", action: #selector(openWords), keyEquivalent: "")
+        wordsMenu.target = self; wordsMenu.toolTip = "Названия, которые программа должна знать (например CraftReports)"
         menu.addItem(withTitle: "Журнал (только счётчики)", action: #selector(openLog), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Разрешение «Универсальный доступ»…", action: #selector(openAccessibility), keyEquivalent: "").target = self
@@ -36,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.onNotify = { [weak self] s in self?.showHud(s) }
         engine.onToggle = { [weak self] in self?.toggle() }
         loadExceptions()
+        loadWords()
+        loadKeys(first: true)
         refreshConflict()
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshConflict() }
@@ -46,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             DispatchQueue.main.async {
                 j.exceptions = self.pendingExceptions
+                j.userWords = self.pendingWords
                 self.engine.judge = j
                 Log.write("started, dictionaries loaded in \(ms) ms")
                 self.update()
@@ -55,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.flushStats()
             self?.loadExceptions()
+            self?.loadWords()
             self?.watchPermissions()
         }
         update()
@@ -72,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func watchPermissions() {
+        loadKeys(first: false)
         if !engine.tapEnabled || !Perms.ready { tryStartTap(reason: "watch", prompt: false) }
         update()
     }
@@ -148,6 +165,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func quit() { NSApp.terminate(nil) }
 
+    // ---------- layout-switch keys ----------
+    /// First start creates a commented layout-keys.conf (empty list: the system Control+Space keeps working). Later changes are picked up by the 3 s timer.
+    func loadKeys(first: Bool) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: AppDelegate.support, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: AppDelegate.keysURL.path) { writeKeys([]) }
+        let mod = (try? fm.attributesOfItem(atPath: AppDelegate.keysURL.path))?[.modificationDate] as? Date
+        if !first && mod == keysDate { return }
+        keysDate = mod
+        let list = LayoutKeys.readConf(try? String(contentsOf: AppDelegate.keysURL, encoding: .utf8))
+        let t = LayoutKeys.join(list)
+        if !first && t == keysText { return }
+        keys = list; keysText = t
+        engine.setHotkeys(list)
+        Log.write("layout keys: " + (t.isEmpty ? "-" : t))
+        if !first { showHud(t.isEmpty ? "Переключение раскладки: только системные клавиши" : "Клавиши переключения: " + t.replacingOccurrences(of: ",", with: " ·")) }
+    }
+
+    func writeKeys(_ list: [Hotkey]) {
+        try? LayoutKeys.confText(list).write(to: AppDelegate.keysURL, atomically: true, encoding: .utf8)
+        keysDate = (try? FileManager.default.attributesOfItem(atPath: AppDelegate.keysURL.path))?[.modificationDate] as? Date
+    }
+
+    @objc func openKeys() {
+        keysWindow = KeysWindow(current: keys)
+        keysWindow?.onSave = { [weak self] list in
+            guard let self = self else { return }
+            self.keys = list; self.keysText = LayoutKeys.join(list)
+            self.writeKeys(list)
+            self.engine.setHotkeys(list)
+            Log.write("layout keys: " + (self.keysText.isEmpty ? "-" : self.keysText))
+            self.showHud(list.isEmpty ? "Сохранено: только системные клавиши" : "Сохранено. Переключение раскладки: " + self.keysText.replacingOccurrences(of: ",", with: " ·"))
+        }
+        keysWindow?.show()
+    }
+
     // ---------- exceptions / log ----------
     var pendingExceptions = Set<String>()
     func loadExceptions() {
@@ -166,6 +219,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.judge?.exceptions = set
     }
     @objc func openExceptions() { loadExceptions(); NSWorkspace.shared.open(AppDelegate.exceptionsURL) }
+
+    /// «Свои слова…» (0.1.7): names written always the same way; typed right they are never touched, typed in the wrong layout they are fixed.
+    func loadWords() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: AppDelegate.support, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: AppDelegate.wordsURL.path) {
+            try? ("# Свои слова: названия, которые вы всегда пишете одинаково (по одному в строке, регистр не важен).\n" +
+                  "# Набранное правильно такое слово не трогается; набранное не в той раскладке — исправляется.\n" +
+                  "# Уже встроены: CraftReports, EasyKitchen.\n").write(to: AppDelegate.wordsURL, atomically: true, encoding: .utf8)
+        }
+        let mod = (try? fm.attributesOfItem(atPath: AppDelegate.wordsURL.path))?[.modificationDate] as? Date
+        if mod == wordsDate { return }
+        wordsDate = mod
+        let text = (try? String(contentsOf: AppDelegate.wordsURL, encoding: .utf8)) ?? ""
+        let set = Set(text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") })
+        pendingWords = set
+        engine.judge?.userWords = set
+    }
+    @objc func openWords() { loadWords(); NSWorkspace.shared.open(AppDelegate.wordsURL) }
     @objc func openLog() {
         Log.write("log opened"); NSWorkspace.shared.open(Log.dir.appendingPathComponent("smartum-switch.log"))
     }
